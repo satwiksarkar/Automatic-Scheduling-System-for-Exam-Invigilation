@@ -1,0 +1,289 @@
+import networkx as nx
+import pandas as pd
+import math
+
+def formal_scheduler():
+    # --- HEADER ---
+    print("\n" + "╔" + "═"*68 + "╗")
+    print("║" + " "*21 + "EXAM ADMINISTRATION SYSTEM" + " "*21 + "║")
+    print("║" + " "*19 + "Invigilation Deployment Module" + " "*19 + "║")
+    print("╚" + "═"*68 + "╝")
+
+    try:
+        # --- 1. SYSTEM CONFIGURATION ---
+        print("\n[SECTION 1: CONFIGURATION]")
+        m_count = int(input("  > Total Faculty Members (M)      : "))
+        p_count = int(input("  > Total Staff Members (P)        : "))
+        n_count = int(input("  > Total Examination Rooms (N)    : "))
+        k_count = int(input("  > Total Examination Dates (K)    : "))
+        
+        dates = [f"D{i+1}" for i in range(k_count)]
+        rooms = [f"R{i+1}" for i in range(n_count)]
+        shifts = ["Morning", "Afternoon"]
+        
+        # --- 2. FACULTY PREFERENCES ---
+        faculties = {}
+        print("\n[SECTION 2: FACULTY PREFERENCES]")
+        for i in range(m_count):
+            f_id = f"F{i+1}"
+            print(f"  [{f_id}] Priority Dates (e.g. D1,D3): ", end="")
+            p_list = input()
+            print(f"  [{f_id}] Emergency Exclusions (e.g. D1-Morning): ", end="")
+            ex_list = input()
+            faculties[f_id] = {
+                "priority_dates": [x.strip() for x in p_list.split(",") if x.strip()],
+                "emergency_shifts": [x.strip() for x in ex_list.split(",") if x.strip()]
+            }
+
+        # --- 3. STAFF PREFERENCES ---
+        staff_data = {}
+        print("\n[SECTION 3: STAFF PREFERENCES]")
+        for i in range(p_count):
+            s_id = f"S{i+1}"
+            print(f"  [{s_id}] Priority Dates (e.g. D2,D4): ", end="")
+            p_list = input()
+            print(f"  [{s_id}] Emergency Exclusions (e.g. D3-Afternoon): ", end="")
+            ex_list = input()
+            staff_data[s_id] = {
+                "priority_dates": [x.strip() for x in p_list.split(",") if x.strip()],
+                "emergency_shifts": [x.strip() for x in ex_list.split(",") if x.strip()]
+            }
+            
+    except ValueError:
+        print("\n[ERROR] Inputs must be integers. Please restart.")
+        return
+
+    G = nx.DiGraph()
+    source, sink = "SOURCE", "SINK"
+
+    # --- 4. CAPACITY LIMITS ---
+    # We allow a buffer of +1 to the average to ensure 100% coverage
+    max_f_workload = math.ceil((len(dates) * len(shifts) * n_count * 2) / m_count) + 1
+    max_s_workload = math.ceil((len(dates) * len(shifts) * n_count) / p_count) + 1
+
+    for f_id in faculties:
+        G.add_edge(source, f_id, capacity=max_f_workload, weight=0)
+    for s_id in staff_data:
+        G.add_edge(source, s_id, capacity=max_s_workload, weight=0)
+
+    # --- 5. THE GRAPH LOGIC FUNCTION ---
+    def add_personnel_edges(person_id, person_info, req_prefix):
+        for d in dates:
+            date_node = f"{person_id}_{d}"
+            # Capacity 2 allows the person to work full days if the room is empty
+            G.add_edge(person_id, date_node, capacity=2, weight=0)
+
+            for s in shifts:
+                shift_id = f"{d}-{s}"
+                shift_node = f"{person_id}_{shift_id}"
+                
+                # Assign Costs
+                if shift_id in person_info["emergency_shifts"]:
+                    cost = 5000  # Extreme penalty
+                elif d in person_info["priority_dates"]:
+                    cost = person_info["priority_dates"].index(d) * 10
+                else:
+                    cost = 200   # Auto-draft penalty
+                
+                G.add_edge(date_node, shift_node, capacity=1, weight=cost)
+                
+                # Connect to specific Room Requirements
+                for r in rooms:
+                    req_node = f"{req_prefix}_REQ_{d}_{s}_{r}"
+                    G.add_edge(shift_node, req_node, capacity=1, weight=0)
+
+    # Apply the logic loops
+    for f_id, info in faculties.items():
+        add_personnel_edges(f_id, info, "F")
+    for s_id, info in staff_data.items():
+        add_personnel_edges(s_id, info, "S")
+
+    # Final requirement edges to Sink
+    for d in dates:
+        for s in shifts:
+            for r in rooms:
+                G.add_edge(f"F_REQ_{d}_{s}_{r}", sink, capacity=2, weight=0)
+                G.add_edge(f"S_REQ_{d}_{s}_{r}", sink, capacity=1, weight=0)
+
+    # --- 6. SOLVING ---
+    print("\n[STATUS] Computational Engine Active. Optimizing deployment...")
+    try:
+        flow_dict = nx.max_flow_min_cost(G, source, sink)
+        total_req = len(dates) * len(shifts) * len(rooms) * 3
+        current_flow = nx.maximum_flow(G, source, sink)[0]
+    except Exception as e:
+        print(f"[ERROR] Logic Error: {e}")
+        return
+
+    # --- 7. RESULTS ---
+    results = []
+    for d in dates:
+        for s in shifts:
+            for r in rooms:
+                f_req = f"F_REQ_{d}_{s}_{r}"
+                s_req = f"S_REQ_{d}_{s}_{r}"
+                
+                # Check for Faculty Assignments
+                assigned_f = []
+                for f_id in faculties:
+                    shift_node = f"{f_id}_{d}-{s}"
+                    if flow_dict.get(shift_node, {}).get(f_req, 0) > 0:
+                        assigned_f.append(f_id)
+                
+                # Check for Staff Assignments
+                assigned_s = []
+                for s_id in staff_data:
+                    shift_node = f"{s_id}_{d}-{s}"
+                    if flow_dict.get(shift_node, {}).get(s_req, 0) > 0:
+                        assigned_s.append(s_id)
+                
+                results.append({
+                    "Date": d, "Shift": s, "Room": r,
+                    "Faculty_1": assigned_f[0] if len(assigned_f) > 0 else "---",
+                    "Faculty_2": assigned_f[1] if len(assigned_f) > 1 else "---",
+                    "Staff": assigned_s[0] if len(assigned_s) > 0 else "---"
+                })
+
+    # --- DISPLAY ---
+    df = pd.DataFrame(results)
+    pd.set_option('display.max_rows', None)
+    pd.set_option('display.width', 1000)
+    pd.set_option('display.colheader_justify', 'center')
+
+    print("\n" + "═"*80)
+    print(" " * 24 + "COMPLETE INVIGILATION DEPLOYMENT CHART")
+    print("═"*80)
+    print(df.to_string(index=False))
+    print("═"*80)
+
+    if current_flow < total_req:
+        print(f"[!] Warning: Not enough supply. {int(total_req - current_flow)} spots empty.")
+    else:
+        print("[✔] Deployment Successful. All positions filled.")
+    print("\n[INFO] Task Finished.\n")
+
+def formal_scheduler_api(m_count, p_count, n_count, k_count, facultyData, staffData):
+    """
+    API-friendly version of formal_scheduler that returns data instead of printing.
+    
+    Args:
+        m_count: Number of faculty members
+        p_count: Number of staff members
+        n_count: Number of examination rooms
+        k_count: Number of examination dates
+        facultyData: Dict with faculty info {F1: {priority_dates, emergency_shifts}, ...}
+        staffData: Dict with staff info {S1: {priority_dates, emergency_shifts}, ...}
+    
+    Returns:
+        tuple: (results_list, status_dict)
+    """
+    dates = [f"D{i+1}" for i in range(k_count)]
+    rooms = [f"R{i+1}" for i in range(n_count)]
+    shifts = ["Morning", "Afternoon"]
+    
+    # Build graph
+    G = nx.DiGraph()
+    source, sink = "SOURCE", "SINK"
+    
+    # --- 4. CAPACITY LIMITS ---
+    max_f_workload = math.ceil((len(dates) * len(shifts) * n_count * 2) / m_count) + 1
+    max_s_workload = math.ceil((len(dates) * len(shifts) * n_count) / p_count) + 1
+    
+    faculties = {}
+    for i in range(m_count):
+        f_id = f"F{i+1}"
+        faculties[f_id] = facultyData.get(f_id, {
+            "priority_dates": [],
+            "emergency_shifts": []
+        })
+        G.add_edge(source, f_id, capacity=max_f_workload, weight=0)
+    
+    for s_id in staffData:
+        G.add_edge(source, s_id, capacity=max_s_workload, weight=0)
+    
+    # --- 5. THE GRAPH LOGIC FUNCTION ---
+    def add_personnel_edges(person_id, person_info, req_prefix):
+        for d in dates:
+            date_node = f"{person_id}_{d}"
+            G.add_edge(person_id, date_node, capacity=2, weight=0)
+            
+            for s in shifts:
+                shift_id = f"{d}-{s}"
+                shift_node = f"{person_id}_{shift_id}"
+                
+                # Assign Costs
+                if shift_id in person_info.get("emergency_shifts", []):
+                    cost = 5000
+                elif d in person_info.get("priority_dates", []):
+                    cost = person_info["priority_dates"].index(d) * 10
+                else:
+                    cost = 200
+                
+                G.add_edge(date_node, shift_node, capacity=1, weight=cost)
+                
+                for r in rooms:
+                    req_node = f"{req_prefix}_REQ_{d}_{s}_{r}"
+                    G.add_edge(shift_node, req_node, capacity=1, weight=0)
+    
+    # Apply the logic
+    for f_id, info in faculties.items():
+        add_personnel_edges(f_id, info, "F")
+    for s_id, info in staffData.items():
+        add_personnel_edges(s_id, info, "S")
+    
+    # Final requirement edges to Sink
+    for d in dates:
+        for s in shifts:
+            for r in rooms:
+                G.add_edge(f"F_REQ_{d}_{s}_{r}", sink, capacity=2, weight=0)
+                G.add_edge(f"S_REQ_{d}_{s}_{r}", sink, capacity=1, weight=0)
+    
+    # --- 6. SOLVING ---
+    try:
+        flow_dict = nx.max_flow_min_cost(G, source, sink)
+        total_req = len(dates) * len(shifts) * len(rooms) * 3
+        current_flow = nx.maximum_flow(G, source, sink)[0]
+    except Exception as e:
+        return [], {"error": f"Logic Error: {e}", "success": False}
+    
+    # --- 7. RESULTS ---
+    results = []
+    for d in dates:
+        for s in shifts:
+            for r in rooms:
+                f_req = f"F_REQ_{d}_{s}_{r}"
+                s_req = f"S_REQ_{d}_{s}_{r}"
+                
+                assigned_f = []
+                for f_id in faculties:
+                    shift_node = f"{f_id}_{d}-{s}"
+                    if flow_dict.get(shift_node, {}).get(f_req, 0) > 0:
+                        assigned_f.append(f_id)
+                
+                assigned_s = []
+                for s_id in staffData:
+                    shift_node = f"{s_id}_{d}-{s}"
+                    if flow_dict.get(shift_node, {}).get(s_req, 0) > 0:
+                        assigned_s.append(s_id)
+                
+                results.append({
+                    "Date": d, "Shift": s, "Room": r,
+                    "Faculty_1": assigned_f[0] if len(assigned_f) > 0 else "---",
+                    "Faculty_2": assigned_f[1] if len(assigned_f) > 1 else "---",
+                    "Staff": assigned_s[0] if len(assigned_s) > 0 else "---"
+                })
+    
+    # Status
+    status = {
+        "success": True,
+        "total_positions": total_req,
+        "filled_positions": int(current_flow),
+        "empty_positions": int(total_req - current_flow),
+        "message": "✔ Deployment Successful. All positions filled." if current_flow >= total_req 
+                   else f"⚠ Warning: Not enough supply. {int(total_req - current_flow)} spots empty."
+    }
+    
+    return results, status
+
+if __name__ == "__main__":
+    formal_scheduler()
