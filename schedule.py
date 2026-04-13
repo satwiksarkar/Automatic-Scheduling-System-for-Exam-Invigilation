@@ -56,15 +56,22 @@ def formal_scheduler():
     G = nx.DiGraph()
     source, sink = "SOURCE", "SINK"
 
-    # --- 4. CAPACITY LIMITS ---
-    # We allow a buffer of +1 to the average to ensure 100% coverage
-    max_f_workload = math.ceil((len(dates) * len(shifts) * n_count * 2) / m_count) + 1
-    max_s_workload = math.ceil((len(dates) * len(shifts) * n_count) / p_count) + 1
+    # --- 4. CAPACITY LIMITS & WORKLOAD DISTRIBUTION ---
+    # We use a soft-distribution network by assigning increasing costs for each additional shift.
+    # This ensures that if more candidates are available, the workload is distributed evenly.
+    total_shifts = len(dates) * len(shifts)
 
     for f_id in faculties:
-        G.add_edge(source, f_id, capacity=max_f_workload, weight=0)
+        for w_idx in range(1, total_shifts + 1):
+            w_node = f"{f_id}_W_{w_idx}"
+            G.add_edge(source, w_node, capacity=1, weight=(w_idx - 1) * 150)
+            G.add_edge(w_node, f_id, capacity=1, weight=0)
+            
     for s_id in staff_data:
-        G.add_edge(source, s_id, capacity=max_s_workload, weight=0)
+        for w_idx in range(1, total_shifts + 1):
+            w_node = f"{s_id}_W_{w_idx}"
+            G.add_edge(source, w_node, capacity=1, weight=(w_idx - 1) * 150)
+            G.add_edge(w_node, s_id, capacity=1, weight=0)
 
     # --- 5. THE GRAPH LOGIC FUNCTION ---
     def add_personnel_edges(person_id, person_info, req_prefix):
@@ -162,7 +169,7 @@ def formal_scheduler():
         print("[✔] Deployment Successful. All positions filled.")
     print("\n[INFO] Task Finished.\n")
 
-def formal_scheduler_api(m_count, p_count, n_count, k_count, facultyData, staffData):
+def formal_scheduler_api(m_count, p_count, n_count, k_count, facultyData, staffData, dates_list=None):
     """
     API-friendly version of formal_scheduler that returns data instead of printing.
     
@@ -171,13 +178,19 @@ def formal_scheduler_api(m_count, p_count, n_count, k_count, facultyData, staffD
         p_count: Number of staff members
         n_count: Number of examination rooms
         k_count: Number of examination dates
-        facultyData: Dict with faculty info {F1: {priority_dates, emergency_shifts}, ...}
-        staffData: Dict with staff info {S1: {priority_dates, emergency_shifts}, ...}
+        facultyData: Dict with faculty info {F1: {name, priority_dates, emergency_shifts}, ...}
+        staffData: Dict with staff info {S1: {name, priority_dates, emergency_shifts}, ...}
+        dates_list: List of actual dates (format: YYYY-MM-DD). If None, generates D1, D2, etc.
     
     Returns:
         tuple: (results_list, status_dict)
     """
-    dates = [f"D{i+1}" for i in range(k_count)]
+    # Use provided dates or generate default ones
+    if dates_list:
+        dates = dates_list
+    else:
+        dates = [f"D{i+1}" for i in range(k_count)]
+    
     rooms = [f"R{i+1}" for i in range(n_count)]
     shifts = ["Morning", "Afternoon"]
     
@@ -185,21 +198,36 @@ def formal_scheduler_api(m_count, p_count, n_count, k_count, facultyData, staffD
     G = nx.DiGraph()
     source, sink = "SOURCE", "SINK"
     
-    # --- 4. CAPACITY LIMITS ---
-    max_f_workload = math.ceil((len(dates) * len(shifts) * n_count * 2) / m_count) + 1
-    max_s_workload = math.ceil((len(dates) * len(shifts) * n_count) / p_count) + 1
+    # --- 4. CAPACITY LIMITS & WORKLOAD DISTRIBUTION ---
+    # We use a soft-distribution network by assigning increasing costs for each additional shift.
+    # This ensures that if more candidates are available, the workload is distributed evenly among staffs and faculties.
+    total_shifts = len(dates) * len(shifts)
     
     faculties = {}
     for i in range(m_count):
         f_id = f"F{i+1}"
         faculties[f_id] = facultyData.get(f_id, {
+            "name": f"Faculty {i+1}",
             "priority_dates": [],
             "emergency_shifts": []
         })
-        G.add_edge(source, f_id, capacity=max_f_workload, weight=0)
+        for w_idx in range(1, total_shifts + 1):
+            w_node = f"{f_id}_W_{w_idx}"
+            G.add_edge(source, w_node, capacity=1, weight=(w_idx - 1) * 150)
+            G.add_edge(w_node, f_id, capacity=1, weight=0)
     
-    for s_id in staffData:
-        G.add_edge(source, s_id, capacity=max_s_workload, weight=0)
+    for i in range(p_count):
+        s_id = f"S{i+1}"
+        if s_id not in staffData:
+            staffData[s_id] = {
+                "name": f"Staff {i+1}",
+                "priority_dates": [],
+                "emergency_shifts": []
+            }
+        for w_idx in range(1, total_shifts + 1):
+            w_node = f"{s_id}_W_{w_idx}"
+            G.add_edge(source, w_node, capacity=1, weight=(w_idx - 1) * 150)
+            G.add_edge(w_node, s_id, capacity=1, weight=0)
     
     # --- 5. THE GRAPH LOGIC FUNCTION ---
     def add_personnel_edges(person_id, person_info, req_prefix):
@@ -258,13 +286,17 @@ def formal_scheduler_api(m_count, p_count, n_count, k_count, facultyData, staffD
                 for f_id in faculties:
                     shift_node = f"{f_id}_{d}-{s}"
                     if flow_dict.get(shift_node, {}).get(f_req, 0) > 0:
-                        assigned_f.append(f_id)
+                        # Use faculty name if available
+                        faculty_name = faculties[f_id].get("name", f_id)
+                        assigned_f.append(faculty_name)
                 
                 assigned_s = []
                 for s_id in staffData:
                     shift_node = f"{s_id}_{d}-{s}"
                     if flow_dict.get(shift_node, {}).get(s_req, 0) > 0:
-                        assigned_s.append(s_id)
+                        # Use staff name if available
+                        staff_name = staffData[s_id].get("name", s_id)
+                        assigned_s.append(staff_name)
                 
                 results.append({
                     "Date": d, "Shift": s, "Room": r,

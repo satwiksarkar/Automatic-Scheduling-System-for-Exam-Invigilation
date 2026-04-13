@@ -1,32 +1,76 @@
 let currentScheduleResults = [];
+let examinationDates = [];
 
-// Generate forms for facultyand staff
-function generateForms() {
-    const facultyCount = parseInt(document.getElementById('facultyCount').value);
-    const staffCount = parseInt(document.getElementById('staffCount').value);
+// Generate dates input form
+function generateDatesForm() {
     const datesCount = parseInt(document.getElementById('datesCount').value);
 
-    if (facultyCount <= 0 || staffCount <= 0 || datesCount <= 0) {
+    if (datesCount <= 0) {
+        alert('Please enter a valid positive number for dates');
+        return;
+    }
+
+    // Generate Dates Form
+    const datesContainer = document.getElementById('datesFormsContainer');
+    datesContainer.innerHTML = '';
+    
+    for (let i = 1; i <= datesCount; i++) {
+        const formHTML = `
+            <div class="form-group">
+                <label for="date_${i}">Examination Date ${i}</label>
+                <input type="date" id="date_${i}" required>
+            </div>
+        `;
+        datesContainer.innerHTML += formHTML;
+    }
+
+    // Show dates section
+    document.getElementById('datesSection').style.display = 'block';
+    document.getElementById('datesSection').scrollIntoView({ behavior: 'smooth' });
+}
+
+// Generate forms for facultyand staff with name inputs
+function generatePersonnelForms() {
+    const datesCount = parseInt(document.getElementById('datesCount').value);
+    const facultyCount = parseInt(document.getElementById('facultyCount').value);
+    const staffCount = parseInt(document.getElementById('staffCount').value);
+
+    if (facultyCount <= 0 || staffCount <= 0) {
         alert('Please enter valid positive numbers');
         return;
     }
 
-    // Generate Faculty Forms
+    // Collect dates
+    examinationDates = [];
+    for (let i = 1; i <= datesCount; i++) {
+        const dateValue = document.getElementById(`date_${i}`).value;
+        if (!dateValue) {
+            alert(`Please enter date ${i}`);
+            return;
+        }
+        examinationDates.push(dateValue);
+    }
+
+    // Generate Faculty Forms with name input
     const facultyContainer = document.getElementById('facultyFormsContainer');
     facultyContainer.innerHTML = '';
     
     for (let i = 1; i <= facultyCount; i++) {
         const formHTML = `
             <div class="personnel-form">
-                <h3>Faculty Member F${i}</h3>
+                <h3>Faculty Member ${i}</h3>
                 <div class="form-grid">
                     <div class="form-group">
-                        <label for="faculty_priority_${i}">Priority Dates (e.g., D1,D2)</label>
-                        <input type="text" id="faculty_priority_${i}" placeholder="e.g., D1,D2" value="">
+                        <label for="faculty_name_${i}">Name</label>
+                        <input type="text" id="faculty_name_${i}" placeholder="Enter faculty member name" value="">
                     </div>
                     <div class="form-group">
-                        <label for="faculty_exclusion_${i}">Emergency Exclusions (e.g., D1-Morning,D2-Afternoon)</label>
-                        <input type="text" id="faculty_exclusion_${i}" placeholder="e.g., D1-Morning,D2-Afternoon" value="">
+                        <label for="faculty_priority_${i}">Priority Dates</label>
+                        <input type="text" id="faculty_priority_${i}" placeholder="e.g., 2025-01-15,2025-01-20" value="">
+                    </div>
+                    <div class="form-group">
+                        <label for="faculty_exclusion_${i}">Emergency Exclusions (e.g., 2025-01-15-Morning,2025-01-20-Afternoon)</label>
+                        <input type="text" id="faculty_exclusion_${i}" placeholder="Enter exclusions or leave empty" value="">
                     </div>
                 </div>
             </div>
@@ -34,22 +78,26 @@ function generateForms() {
         facultyContainer.innerHTML += formHTML;
     }
 
-    // Generate Staff Forms
+    // Generate Staff Forms with name input
     const staffContainer = document.getElementById('staffFormsContainer');
     staffContainer.innerHTML = '';
     
     for (let i = 1; i <= staffCount; i++) {
         const formHTML = `
             <div class="personnel-form">
-                <h3>Staff Member S${i}</h3>
+                <h3>Staff Member ${i}</h3>
                 <div class="form-grid">
                     <div class="form-group">
-                        <label for="staff_priority_${i}">Priority Dates (e.g., D1,D2)</label>
-                        <input type="text" id="staff_priority_${i}" placeholder="e.g., D1,D2" value="">
+                        <label for="staff_name_${i}">Name</label>
+                        <input type="text" id="staff_name_${i}" placeholder="Enter staff member name" value="">
                     </div>
                     <div class="form-group">
-                        <label for="staff_exclusion_${i}">Emergency Exclusions (e.g., D1-Morning,D2-Afternoon)</label>
-                        <input type="text" id="staff_exclusion_${i}" placeholder="e.g., D1-Morning,D2-Afternoon" value="">
+                        <label for="staff_priority_${i}">Priority Dates</label>
+                        <input type="text" id="staff_priority_${i}" placeholder="e.g., 2025-01-15,2025-01-20" value="">
+                    </div>
+                    <div class="form-group">
+                        <label for="staff_exclusion_${i}">Emergency Exclusions (e.g., 2025-01-15-Morning,2025-01-20-Afternoon)</label>
+                        <input type="text" id="staff_exclusion_${i}" placeholder="Enter exclusions or leave empty" value="">
                     </div>
                 </div>
             </div>
@@ -75,10 +123,12 @@ function collectFormData() {
 
     const facultyData = {};
     for (let i = 1; i <= facultyCount; i++) {
+        const nameInput = document.getElementById(`faculty_name_${i}`).value;
         const priorityInput = document.getElementById(`faculty_priority_${i}`).value;
         const exclusionInput = document.getElementById(`faculty_exclusion_${i}`).value;
 
         facultyData[`F${i}`] = {
+            name: nameInput || `Faculty ${i}`,
             priority_dates: priorityInput.split(',').map(d => d.trim()).filter(d => d),
             emergency_shifts: exclusionInput.split(',').map(e => e.trim()).filter(e => e)
         };
@@ -86,10 +136,12 @@ function collectFormData() {
 
     const staffData = {};
     for (let i = 1; i <= staffCount; i++) {
+        const nameInput = document.getElementById(`staff_name_${i}`).value;
         const priorityInput = document.getElementById(`staff_priority_${i}`).value;
         const exclusionInput = document.getElementById(`staff_exclusion_${i}`).value;
 
         staffData[`S${i}`] = {
+            name: nameInput || `Staff ${i}`,
             priority_dates: priorityInput.split(',').map(d => d.trim()).filter(d => d),
             emergency_shifts: exclusionInput.split(',').map(e => e.trim()).filter(e => e)
         };
@@ -100,6 +152,7 @@ function collectFormData() {
         staff_count: staffCount,
         rooms_count: roomsCount,
         dates_count: datesCount,
+        dates: examinationDates,
         facultyData: facultyData,
         staffData: staffData
     };
@@ -229,11 +282,13 @@ function resetForm() {
     document.getElementById('roomsCount').value = '3';
     document.getElementById('datesCount').value = '2';
 
+    document.getElementById('datesSection').style.display = 'none';
     document.getElementById('facultySection').style.display = 'none';
     document.getElementById('staffSection').style.display = 'none';
     document.getElementById('submitSection').style.display = 'none';
     document.getElementById('resultsSection').style.display = 'none';
 
+    examinationDates = [];
     currentScheduleResults = [];
 
     document.getElementById('configSection').scrollIntoView({ behavior: 'smooth' });

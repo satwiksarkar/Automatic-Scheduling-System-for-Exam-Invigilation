@@ -38,18 +38,25 @@
                         <input type="number" id="datesCount" min="1" value="2" required>
                     </div>
                 </div>
-                <button onclick="generateForms()" class="btn btn-primary">Generate Input Forms</button>
+                <button onclick="generateDatesForm()" class="btn btn-primary">Next: Enter Dates</button>
+            </section>
+
+            <!-- Dates Section -->
+            <section class="section" id="datesSection" style="display: none;">
+                <h2>Step 2: Enter Examination Dates</h2>
+                <div id="datesFormsContainer"></div>
+                <button onclick="generatePersonnelForms()" class="btn btn-primary">Next: Enter Personnel</button>
             </section>
 
             <!-- Faculty Section -->
             <section class="section" id="facultySection" style="display: none;">
-                <h2>Step 2: Faculty Preferences</h2>
+                <h2>Step 3: Faculty Details & Preferences</h2>
                 <div id="facultyFormsContainer"></div>
             </section>
 
             <!-- Staff Section -->
             <section class="section" id="staffSection" style="display: none;">
-                <h2>Step 3: Staff Preferences</h2>
+                <h2>Step 4: Staff Details & Preferences</h2>
                 <div id="staffFormsContainer"></div>
             </section>
 
