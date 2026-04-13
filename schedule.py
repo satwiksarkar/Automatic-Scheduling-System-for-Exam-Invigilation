@@ -2,6 +2,177 @@ import networkx as nx
 import pandas as pd
 import math
 
+try:
+    from ortools.sat.python import cp_model
+    ORTOOLS_AVAILABLE = True
+except ImportError:
+    ORTOOLS_AVAILABLE = False
+
+def solve_with_ortools(dates, rooms, shifts, faculties, staffData, req_fac=2, req_stf=1):
+    if not ORTOOLS_AVAILABLE:
+        return None
+        
+    model = cp_model.CpModel()
+    
+    x_fac = {}
+    x_stf = {}
+    
+    # Create variables
+    for f_id in faculties:
+        for d in dates:
+            for s in shifts:
+                for r in rooms:
+                    x_fac[(f_id, d, s, r)] = model.NewBoolVar(f"F_{f_id}_{d}_{s}_{r}")
+                    
+    for s_id in staffData:
+        for d in dates:
+            for s in shifts:
+                for r in rooms:
+                    x_stf[(s_id, d, s, r)] = model.NewBoolVar(f"S_{s_id}_{d}_{s}_{r}")
+                    
+    # 1. Capacity per room
+    for d in dates:
+        for s in shifts:
+            for r in rooms:
+                model.Add(sum(x_fac[(f_id, d, s, r)] for f_id in faculties) == req_fac)
+                model.Add(sum(x_stf[(s_id, d, s, r)] for s_id in staffData) == req_stf)
+
+    # 2. At most 1 room per person per shift
+    for f_id in faculties:
+        for d in dates:
+            for s in shifts:
+                model.Add(sum(x_fac[(f_id, d, s, r)] for r in rooms) <= 1)
+                
+    for s_id in staffData:
+        for d in dates:
+            for s in shifts:
+                model.Add(sum(x_stf[(s_id, d, s, r)] for r in rooms) <= 1)
+                
+    # 3. Emergency Exclusions (Hard constraint)
+    for f_id, info in faculties.items():
+        excl = info.get("emergency_shifts", [])
+        for d in dates:
+            for s in shifts:
+                if f"{d}-{s}" in excl:
+                    for r in rooms:
+                        model.Add(x_fac[(f_id, d, s, r)] == 0)
+                        
+    for s_id, info in staffData.items():
+        excl = info.get("emergency_shifts", [])
+        for d in dates:
+            for s in shifts:
+                if f"{d}-{s}" in excl:
+                    for r in rooms:
+                        model.Add(x_stf[(s_id, d, s, r)] == 0)
+
+    # Calculate individual workloads
+    workload_fac = {}
+    for f_id in faculties:
+        workload_fac[f_id] = sum(x_fac[(f_id, d, s, r)] for d in dates for s in shifts for r in rooms)
+        
+    workload_stf = {}
+    for s_id in staffData:
+        workload_stf[s_id] = sum(x_stf[(s_id, d, s, r)] for d in dates for s in shifts for r in rooms)
+        
+    total_shifts_count = len(dates) * len(shifts) * len(rooms)
+    max_fac_workload = model.NewIntVar(0, total_shifts_count, "max_fac_workload")
+    min_fac_workload = model.NewIntVar(0, total_shifts_count, "min_fac_workload")
+    max_stf_workload = model.NewIntVar(0, total_shifts_count, "max_stf_workload")
+    min_stf_workload = model.NewIntVar(0, total_shifts_count, "min_stf_workload")
+    
+    if faculties:
+        for f_id in faculties:
+            model.Add(workload_fac[f_id] <= max_fac_workload)
+            model.Add(workload_fac[f_id] >= min_fac_workload)
+    else:
+        model.Add(max_fac_workload == 0)
+        model.Add(min_fac_workload == 0)
+        
+    if staffData:
+        for s_id in staffData:
+            model.Add(workload_stf[s_id] <= max_stf_workload)
+            model.Add(workload_stf[s_id] >= min_stf_workload)
+    else:
+        model.Add(max_stf_workload == 0)
+        model.Add(min_stf_workload == 0)
+
+    # 4. Gaps (Penalty for working multiple shifts a day)
+    consecutive_penalties = []
+    for f_id in faculties:
+        for d in dates:
+            shifts_today = sum(x_fac[(f_id, d, s, r)] for s in shifts for r in rooms)
+            double_shift = model.NewBoolVar(f"F_ds_{f_id}_{d}")
+            model.Add(shifts_today - 1 <= double_shift)
+            consecutive_penalties.append(double_shift)
+            
+    for s_id in staffData:
+        for d in dates:
+            shifts_today = sum(x_stf[(s_id, d, s, r)] for s in shifts for r in rooms)
+            double_shift = model.NewBoolVar(f"S_ds_{s_id}_{d}")
+            model.Add(shifts_today - 1 <= double_shift)
+            consecutive_penalties.append(double_shift)
+            
+    # 5. Priority bonuses
+    priority_bonuses = []
+    for f_id, info in faculties.items():
+        for d in info.get("priority_dates", []):
+            if d in dates:
+                assigned_on_d = sum(x_fac[(f_id, d, s, r)] for s in shifts for r in rooms)
+                priority_bonuses.append(assigned_on_d)
+                
+    for s_id, info in staffData.items():
+        for d in info.get("priority_dates", []):
+            if d in dates:
+                assigned_on_d = sum(x_stf[(s_id, d, s, r)] for s in shifts for r in rooms)
+                priority_bonuses.append(assigned_on_d)
+
+    # Minimization Objective
+    # 1. Minimize max workload (important)
+    # 2. Minimize difference between max and min workload (fairness)
+    # 3. Penalize double shifts (Gaps requirement)
+    # 4. Reward priority assignments
+    obj_terms = []
+    obj_terms.append(max_fac_workload * 50)
+    obj_terms.append((max_fac_workload - min_fac_workload) * 200)
+    obj_terms.append(max_stf_workload * 50)
+    obj_terms.append((max_stf_workload - min_stf_workload) * 200)
+    
+    for p in consecutive_penalties:
+        obj_terms.append(p * 100)
+    for b in priority_bonuses:
+        obj_terms.append(b * -20)
+        
+    model.Minimize(sum(obj_terms))
+    
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = 10.0
+    status = solver.Solve(model)
+    
+    if status == cp_model.OPTIMAL or status == cp_model.FEASIBLE:
+        results = []
+        for d in dates:
+            for s in shifts:
+                for r in rooms:
+                    assigned_f = []
+                    for f_id in faculties:
+                        if solver.Value(x_fac[(f_id, d, s, r)]) == 1:
+                            assigned_f.append(f_id)
+                    assigned_s = []
+                    for s_id in staffData:
+                        if solver.Value(x_stf[(s_id, d, s, r)]) == 1:
+                            assigned_s.append(s_id)
+                            
+                    results.append({
+                        "Date": d, "Shift": s, "Room": r,
+                        "Faculty_1": assigned_f[0] if len(assigned_f) > 0 else "---",
+                        "Faculty_2": assigned_f[1] if len(assigned_f) > 1 else "---",
+                        "Staff": assigned_s[0] if len(assigned_s) > 0 else "---"
+                    })
+        total_req = len(dates) * len(shifts) * len(rooms) * (req_fac + req_stf)
+        return {"results": results, "flow": total_req, "total": total_req}
+    else:
+        return None
+
 def formal_scheduler():
     # --- HEADER ---
     print("\n" + "╔" + "═"*68 + "╗")
@@ -114,42 +285,52 @@ def formal_scheduler():
 
     # --- 6. SOLVING ---
     print("\n[STATUS] Computational Engine Active. Optimizing deployment...")
-    try:
-        flow_dict = nx.max_flow_min_cost(G, source, sink)
-        total_req = len(dates) * len(shifts) * len(rooms) * 3
-        current_flow = nx.maximum_flow(G, source, sink)[0]
-    except Exception as e:
-        print(f"[ERROR] Logic Error: {e}")
-        return
-
-    # --- 7. RESULTS ---
-    results = []
-    for d in dates:
-        for s in shifts:
-            for r in rooms:
-                f_req = f"F_REQ_{d}_{s}_{r}"
-                s_req = f"S_REQ_{d}_{s}_{r}"
-                
-                # Check for Faculty Assignments
-                assigned_f = []
-                for f_id in faculties:
-                    shift_node = f"{f_id}_{d}-{s}"
-                    if flow_dict.get(shift_node, {}).get(f_req, 0) > 0:
-                        assigned_f.append(f_id)
-                
-                # Check for Staff Assignments
-                assigned_s = []
-                for s_id in staff_data:
-                    shift_node = f"{s_id}_{d}-{s}"
-                    if flow_dict.get(shift_node, {}).get(s_req, 0) > 0:
-                        assigned_s.append(s_id)
-                
-                results.append({
-                    "Date": d, "Shift": s, "Room": r,
-                    "Faculty_1": assigned_f[0] if len(assigned_f) > 0 else "---",
-                    "Faculty_2": assigned_f[1] if len(assigned_f) > 1 else "---",
-                    "Staff": assigned_s[0] if len(assigned_s) > 0 else "---"
-                })
+    
+    cp_solution = solve_with_ortools(dates, rooms, shifts, faculties, staff_data)
+    
+    if cp_solution:
+        print("[OR-TOOLS] Solved with advanced constraint programming for gaps and workload management!")
+        results = cp_solution["results"]
+        current_flow = cp_solution["flow"]
+        total_req = cp_solution["total"]
+    else:
+        print("[FALLBACK] Using standard NetworkX Engine (possibly due to infeasibility)...")
+        try:
+            flow_dict = nx.max_flow_min_cost(G, source, sink)
+            total_req = len(dates) * len(shifts) * len(rooms) * 3
+            current_flow = nx.maximum_flow(G, source, sink)[0]
+        except Exception as e:
+            print(f"[ERROR] Logic Error: {e}")
+            return
+    
+        # --- 7. RESULTS ---
+        results = []
+        for d in dates:
+            for s in shifts:
+                for r in rooms:
+                    f_req = f"F_REQ_{d}_{s}_{r}"
+                    s_req = f"S_REQ_{d}_{s}_{r}"
+                    
+                    # Check for Faculty Assignments
+                    assigned_f = []
+                    for f_id in faculties:
+                        shift_node = f"{f_id}_{d}-{s}"
+                        if flow_dict.get(shift_node, {}).get(f_req, 0) > 0:
+                            assigned_f.append(f_id)
+                    
+                    # Check for Staff Assignments
+                    assigned_s = []
+                    for s_id in staff_data:
+                        shift_node = f"{s_id}_{d}-{s}"
+                        if flow_dict.get(shift_node, {}).get(s_req, 0) > 0:
+                            assigned_s.append(s_id)
+                    
+                    results.append({
+                        "Date": d, "Shift": s, "Room": r,
+                        "Faculty_1": assigned_f[0] if len(assigned_f) > 0 else "---",
+                        "Faculty_2": assigned_f[1] if len(assigned_f) > 1 else "---",
+                        "Staff": assigned_s[0] if len(assigned_s) > 0 else "---"
+                    })
 
     # --- DISPLAY ---
     df = pd.DataFrame(results)
@@ -267,43 +448,56 @@ def formal_scheduler_api(m_count, p_count, n_count, k_count, facultyData, staffD
                 G.add_edge(f"S_REQ_{d}_{s}_{r}", sink, capacity=1, weight=0)
     
     # --- 6. SOLVING ---
-    try:
-        flow_dict = nx.max_flow_min_cost(G, source, sink)
-        total_req = len(dates) * len(shifts) * len(rooms) * 3
-        current_flow = nx.maximum_flow(G, source, sink)[0]
-    except Exception as e:
-        return [], {"error": f"Logic Error: {e}", "success": False}
-    
-    # --- 7. RESULTS ---
-    results = []
-    for d in dates:
-        for s in shifts:
-            for r in rooms:
-                f_req = f"F_REQ_{d}_{s}_{r}"
-                s_req = f"S_REQ_{d}_{s}_{r}"
-                
-                assigned_f = []
-                for f_id in faculties:
-                    shift_node = f"{f_id}_{d}-{s}"
-                    if flow_dict.get(shift_node, {}).get(f_req, 0) > 0:
-                        # Use faculty name if available
-                        faculty_name = faculties[f_id].get("name", f_id)
-                        assigned_f.append(faculty_name)
-                
-                assigned_s = []
-                for s_id in staffData:
-                    shift_node = f"{s_id}_{d}-{s}"
-                    if flow_dict.get(shift_node, {}).get(s_req, 0) > 0:
-                        # Use staff name if available
-                        staff_name = staffData[s_id].get("name", s_id)
-                        assigned_s.append(staff_name)
-                
-                results.append({
-                    "Date": d, "Shift": s, "Room": r,
-                    "Faculty_1": assigned_f[0] if len(assigned_f) > 0 else "---",
-                    "Faculty_2": assigned_f[1] if len(assigned_f) > 1 else "---",
-                    "Staff": assigned_s[0] if len(assigned_s) > 0 else "---"
-                })
+    cp_solution = solve_with_ortools(dates, rooms, shifts, faculties, staffData)
+    if cp_solution:
+        results = cp_solution["results"]
+        
+        # Replace the f_id with faculty names and s_id with staff names
+        for row in results:
+            if row["Faculty_1"] != "---": row["Faculty_1"] = faculties[row["Faculty_1"]].get("name", row["Faculty_1"])
+            if row["Faculty_2"] != "---": row["Faculty_2"] = faculties[row["Faculty_2"]].get("name", row["Faculty_2"])
+            if row["Staff"] != "---": row["Staff"] = staffData[row["Staff"]].get("name", row["Staff"])
+            
+        current_flow = cp_solution["flow"]
+        total_req = cp_solution["total"]
+    else:
+        try:
+            flow_dict = nx.max_flow_min_cost(G, source, sink)
+            total_req = len(dates) * len(shifts) * len(rooms) * 3
+            current_flow = nx.maximum_flow(G, source, sink)[0]
+        except Exception as e:
+            return [], {"error": f"Logic Error: {e}", "success": False}
+        
+        # --- 7. RESULTS ---
+        results = []
+        for d in dates:
+            for s in shifts:
+                for r in rooms:
+                    f_req = f"F_REQ_{d}_{s}_{r}"
+                    s_req = f"S_REQ_{d}_{s}_{r}"
+                    
+                    assigned_f = []
+                    for f_id in faculties:
+                        shift_node = f"{f_id}_{d}-{s}"
+                        if flow_dict.get(shift_node, {}).get(f_req, 0) > 0:
+                            # Use faculty name if available
+                            faculty_name = faculties[f_id].get("name", f_id)
+                            assigned_f.append(faculty_name)
+                    
+                    assigned_s = []
+                    for s_id in staffData:
+                        shift_node = f"{s_id}_{d}-{s}"
+                        if flow_dict.get(shift_node, {}).get(s_req, 0) > 0:
+                            # Use staff name if available
+                            staff_name = staffData[s_id].get("name", s_id)
+                            assigned_s.append(staff_name)
+                    
+                    results.append({
+                        "Date": d, "Shift": s, "Room": r,
+                        "Faculty_1": assigned_f[0] if len(assigned_f) > 0 else "---",
+                        "Faculty_2": assigned_f[1] if len(assigned_f) > 1 else "---",
+                        "Staff": assigned_s[0] if len(assigned_s) > 0 else "---"
+                    })
     
     # Status
     status = {
